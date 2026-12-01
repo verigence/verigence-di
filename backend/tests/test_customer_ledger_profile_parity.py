@@ -220,9 +220,9 @@ def test_0071_adds_the_rows_without_amount_and_reads_no_page_again() -> None:
     assert not hasattr(module, "_requeue_processed_ledgers")
     assert module.down_revision == "0070"
     added = [f for f in module._FIELDS if f[0] not in {b[0] for b in before._FIELDS}]
-    assert [f[0] for f in added] == ["rows_without_amount"]
-    assert added[0][1] == "JSON" and added[0][3] is False  # optional: never scored, never expected
-    assert [f for f in module._FIELDS if f[0] != "rows_without_amount"] == list(before._FIELDS)
+    assert [f[0] for f in added] == ["insurance_arranged_by", "rows_without_amount"]
+    assert [(f[1], f[3]) for f in added] == [("STRING", False), ("JSON", False)]  # optional: never scored
+    assert [f for f in module._FIELDS if f not in added] == list(before._FIELDS)
 
 
 @pytest.mark.no_docker
@@ -235,6 +235,9 @@ def test_a_row_with_no_amount_is_listed_apart_and_never_among_the_line_items() -
     assert "rows_without_amount" in notes and "a row with an amount goes in line_items" in notes
     # the rows with an amount are read exactly as before
     assert "Skip rows with no amount" in notes
+    ticked = by_key["insurance_arranged_by"]
+    assert ticked.enum == ["IN_HOUSE", "SELF"] and ticked.required is False
+    assert "never infer it from the insurance amount" in ticked.description
 
 
 @pytest.mark.asyncio

@@ -17,9 +17,11 @@ row the page does not print: on the 1,491 live bookings with an NDC form, 55%
 had no page on which every line could be seen.
 
 customer_ledger schema 1.2 adds ``rows_without_amount`` (label and section of
-each printed row with nothing against it); this publishes the matching profile
+each printed row with nothing against it) and ``insurance_arranged_by`` (the
+In-House / Self box ticked under Insurance Details: seen on the pages of
+UTK-RM-261030-009 and UTK-RM-261030-007); this publishes the matching profile
 (the published fields unchanged -- aliases, score flags, rules carried over --
-plus the new one, optional and unscored) and retires the one before. Published
+plus the two new ones, optional and unscored) and retires the one before. Published
 profiles are immutable, hence a new version.
 
 NOTHING IS RE-EXTRACTED: pages already read keep what they have. Only pages
@@ -79,6 +81,7 @@ _FIELDS: tuple[tuple[str, str, str, bool, int], ...] = (
     ('balance_amount', 'CURRENCY', 'The amount printed against Short / Excess, Due or Balance Excess/Shortage (C-E) on the account statement form, as printed', False, 280),
     ('discount_details', 'JSON', 'JSON array of the rows of the Discount Details box of the account statement form that carry an amount, each as label (verbatim: Scheme, Loyalty, Accessory, Insurance, Other, MR, Exchange Bonus, Extended Warranty) and amount; empty when the form has no such box', False, 290),
     ('discount_details_total', 'CURRENCY', 'The amount printed against Total in the Discount Details box of the account statement form', False, 300),
+    ('insurance_arranged_by', 'STRING', "Which box is ticked under Insurance Details on the dealer's account statement form: IN_HOUSE when In-House is ticked, SELF when Self is ticked; empty when neither or both are ticked, or the form has no such boxes. Read the tick only; never infer it from the insurance amount. Allowed values: IN_HOUSE, SELF", False, 302),
     ('rows_without_amount', 'JSON', "JSON array of the rows the dealer's account statement form prints with NO amount against them (left blank, a dash, nil or 0), each as label (the printed row label, verbatim) and section (charges, discounts or receipts); a row that has an amount is never listed here; empty for a DMS or Tally ledger export", False, 305),
     ('line_items', 'JSON', 'JSON array of visible ledger rows. For each row preserve entry_date (date), particulars_raw, voucher_type, voucher_number, debit_amount, credit_amount and running_balance exactly as printed; do not merge rows or compute missing values', False, 310),
 )
