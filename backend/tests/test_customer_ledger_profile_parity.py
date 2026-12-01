@@ -54,8 +54,9 @@ def _migration() -> ModuleType:
 
 
 def _fields_migration() -> ModuleType:
-    """0055 -- the one that adds the account-statement fields (and re-queues nothing)."""
-    return _load("mig_0055", "0055_customer_ledger_account_statement_fields.py")
+    """0071 -- the latest to publish the profile: the account-statement fields (0055) and the
+    rows printed with no amount (and re-queues nothing)."""
+    return _load("mig_0071", "0071_customer_ledger_rows_without_amount.py")
 
 
 @pytest.mark.no_docker
@@ -188,7 +189,7 @@ def test_the_account_statement_fields_are_optional_and_the_scored_ones_unchanged
     by_key = {f.key: f for f in CUSTOMER_LEDGER_SCHEMA.fields}
     assert set(by_key) >= _STATEMENT_FIELDS
     assert not any(by_key[k].required for k in _STATEMENT_FIELDS)
-    assert CUSTOMER_LEDGER_SCHEMA.schema_version == "1.1"
+    assert CUSTOMER_LEDGER_SCHEMA.schema_version == "1.2"
     assert by_key["net_value"].field_type == "number" and by_key["net_value"].normalization == "indian_currency"
     assert by_key["discount_details"].field_type == "array"
     assert "Total Cost" in by_key["net_value"].description and "never" in by_key["net_value"].description
@@ -203,10 +204,40 @@ def test_the_prompt_keeps_the_summary_rows_out_of_line_items_and_never_calculate
 
 @pytest.mark.no_docker
 def test_0055_requeues_nothing_and_renames_nothing() -> None:
-    module = _fields_migration()
+    module = _load("mig_0055", "0055_customer_ledger_account_statement_fields.py")
     assert module._OLD_KEY_FOR == {}
     assert not hasattr(module, "_requeue_processed_ledgers")
     assert module.down_revision == "0054"
+
+
+@pytest.mark.no_docker
+def test_0071_adds_the_rows_without_amount_and_reads_no_page_again() -> None:
+    """Product owner 1 Dec 2026: the rule is for the new journeys; no page already read is
+    read again for it."""
+    module = _fields_migration()
+    before = _load("mig_0055", "0055_customer_ledger_account_statement_fields.py")
+    assert module._OLD_KEY_FOR == {}
+    assert not hasattr(module, "_requeue_processed_ledgers")
+    assert module.down_revision == "0070"
+    added = [f for f in module._FIELDS if f[0] not in {b[0] for b in before._FIELDS}]
+    assert [f[0] for f in added] == ["insurance_arranged_by", "rows_without_amount"]
+    assert [(f[1], f[3]) for f in added] == [("STRING", False), ("JSON", False)]  # optional: never scored
+    assert [f for f in module._FIELDS if f not in added] == list(before._FIELDS)
+
+
+@pytest.mark.no_docker
+def test_a_row_with_no_amount_is_listed_apart_and_never_among_the_line_items() -> None:
+    by_key = {f.key: f for f in CUSTOMER_LEDGER_SCHEMA.fields}
+    spec = by_key["rows_without_amount"]
+    assert spec.field_type == "array" and spec.required is False
+    assert "NO amount" in spec.description and "never listed" in spec.description
+    notes = " ".join(CUSTOMER_LEDGER_SCHEMA.prompt_notes)
+    assert "rows_without_amount" in notes and "a row with an amount goes in line_items" in notes
+    # the rows with an amount are read exactly as before
+    assert "Skip rows with no amount" in notes
+    ticked = by_key["insurance_arranged_by"]
+    assert ticked.enum == ["IN_HOUSE", "SELF"] and ticked.required is False
+    assert "never infer it from the insurance amount" in ticked.description
 
 
 @pytest.mark.asyncio

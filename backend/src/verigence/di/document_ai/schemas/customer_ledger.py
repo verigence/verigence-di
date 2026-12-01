@@ -17,7 +17,7 @@ from verigence.di.document_ai.schemas.base import FieldSpec, SchemaDefinition
 CUSTOMER_LEDGER_SCHEMA = SchemaDefinition(
     document_type_key="customer_ledger",
     display_name="Customer Ledger",
-    schema_version="1.1",
+    schema_version="1.2",
     # A statement page is read at full detail (2026-11-17). 1,510 of the 1,542
     # statements on file are PDFs, which the provider reads at half a photo's
     # detail by default. Live test on 158 statements, each scored by its own
@@ -56,6 +56,8 @@ CUSTOMER_LEDGER_SCHEMA = SchemaDefinition(
         FieldSpec(key="balance_amount", field_type="number", required=False, description="The amount printed against Short / Excess, Due or Balance Excess/Shortage (C-E) on the account statement form, as printed", normalization="indian_currency"),
         FieldSpec(key="discount_details", field_type="array", required=False, description="JSON array of the rows of the Discount Details box of the account statement form that carry an amount, each as label (verbatim: Scheme, Loyalty, Accessory, Insurance, Other, MR, Exchange Bonus, Extended Warranty) and amount; empty when the form has no such box"),
         FieldSpec(key="discount_details_total", field_type="number", required=False, description="The amount printed against Total in the Discount Details box of the account statement form", normalization="indian_currency"),
+        FieldSpec(key="insurance_arranged_by", field_type="string", required=False, description="Which box is ticked under Insurance Details on the dealer's account statement form: IN_HOUSE when In-House is ticked, SELF when Self is ticked; empty when neither or both are ticked, or the form has no such boxes. Read the tick only; never infer it from the insurance amount", enum=["IN_HOUSE", "SELF"]),
+        FieldSpec(key="rows_without_amount", field_type="array", required=False, description="JSON array of the rows the dealer's account statement form prints with NO amount against them (left blank, a dash, nil or 0), each as label (the printed row label, verbatim) and section (charges, discounts or receipts); a row that has an amount is never listed here; empty for a DMS or Tally ledger export"),
         FieldSpec(key="line_items", field_type="array", required=False, description="JSON array of visible ledger rows. For each row preserve entry_date (date), particulars_raw, voucher_type, voucher_number, debit_amount, credit_amount and running_balance exactly as printed; do not merge rows or compute missing values"),
     ],
     system_prompt=(
@@ -116,6 +118,14 @@ CUSTOMER_LEDGER_SCHEMA = SchemaDefinition(
         "written -> 'FASTAG'; 'OTHERS' with 'FT' written -> 'OTHERS FASTAG'). An amount handwritten beside the "
         "words of a row ('Fastag 600') is that row's amount (debit_amount 600), never part of particulars_raw and "
         "never left at 0.",
+        "ROWS WITH NO AMOUNT (dealer account statement forms only): the form prints a row for each line of the "
+        "deal -- the vehicle price, TCS, insurance, registration, accessories, extended warranty, RSA, FASTag, each "
+        "discount -- and the dealer leaves a row blank when it does not apply (no insurance taken through the "
+        "dealer, no accessories, no discount). List every such printed row in rows_without_amount with its printed "
+        "label and its section: 'charges' for a row of the charges, 'discounts' for a discount row or a row of the "
+        "Discount Details box, 'receipts' for a payment row. A row is listed there only when nothing, a dash, nil "
+        "or 0 is written against it; a row with an amount goes in line_items (or discount_details) as before and "
+        "is never listed. Do not list the form's total rows, and do not list rows the form does not print.",
         "CHECK YOUR READING AGAINST THE FORM'S OWN TOTALS before you answer (the dealer's form adds up its own rows): "
         "on a dealer account statement form, the charges you put in line_items should add up to the printed Total "
         "Cost / Total (A) / Gross Value / Onroad Price, and the payments and discounts to the printed Total "
