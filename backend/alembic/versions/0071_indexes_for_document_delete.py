@@ -82,6 +82,8 @@ INDEXES: dict[str, tuple[str, str, str | None]] = {
 def upgrade() -> None:
     bind = op.get_bind()
     with op.get_context().autocommit_block():
+        # A build over 0.9 million rows may outlast a statement timeout set for the role.
+        op.execute("SET statement_timeout = 0")
         for name, (table, columns, rows) in INDEXES.items():
             broken = bind.execute(text(
                 "SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
@@ -91,6 +93,7 @@ def upgrade() -> None:
                 op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS docintel.{name}")
             op.execute(f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON docintel.{table} {columns}"
                        + (f" WHERE {rows}" if rows else ""))
+        op.execute("RESET statement_timeout")
 
 
 def downgrade() -> None:
