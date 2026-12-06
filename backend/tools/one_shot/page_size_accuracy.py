@@ -255,11 +255,18 @@ async def classification(rows: list[dict[str, Any]], storage, gate: asyncio.Sema
                 return
             candidates = [(str(c["document_type_key"]), str(c["display_name"])) for c in row["candidates"]]
             definitions = {str(c["document_type_key"]): c.get("description") for c in row["candidates"]}
-            variants: dict[str, tuple[bytes, str] | None] = {
-                "A as today": (original, "application/pdf"),
-                "B pdf, photo 768px": (small_pdf, "application/pdf") if changed else None,
-                "C photo as 768px image": (photo, "image/jpeg") if photo else None,
-            }
+            variants: dict[str, tuple[bytes, str] | None] = {}
+            if os.environ.get("CLASSIFY_AS_TODAY", "1") == "1":
+                variants["A as today"] = (original, "application/pdf")
+                variants["B pdf, photo 768px"] = (small_pdf, "application/pdf") if changed else None
+                variants["C photo as 768px image"] = (photo, "image/jpeg") if photo else None
+            for edge in [int(e) for e in os.environ.get("CLASSIFY_EDGES", "").split(",") if e.strip()]:
+                try:
+                    capped, capped_changed, _ = photo_capped(original, edge, 85)
+                except Exception:  # noqa: BLE001
+                    capped, capped_changed = original, 0
+                variants[f"pdf, photo {edge}px"] = (capped, "application/pdf") if capped_changed else None
+                tally.bytes[f"pdf, photo {edge}px (same documents as today)"] += len(original) if capped_changed else 0
             tally.n["documents"] += 1
             threshold = float(row["threshold"] or 0)
             answers: dict[str, str | None] = {}
@@ -396,8 +403,10 @@ async def main() -> None:
           hashlib.sha256("".join(sorted(str(r["document_id"]) for r in to_read)).encode()).hexdigest()[:12])
     storage = get_storage_adapter()
     gate = asyncio.Semaphore(PARALLEL)
-    await classification(to_classify, storage, gate)
-    await reading(to_read, storage, gate)
+    if to_classify:
+        await classification(to_classify, storage, gate)
+    if to_read:
+        await reading(to_read, storage, gate)
 
 
 if __name__ == "__main__":
