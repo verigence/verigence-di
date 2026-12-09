@@ -40,12 +40,47 @@ from pypdf import PdfReader, PdfWriter
 structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
 logging.disable(logging.ERROR)
 
+# 9 Dec 2026, second question (hosting cost): each field is answered with its value, a
+# confidence, a page number and a location box, and the answer is 63% of what a reading
+# costs. PROMPT_TEST=1 reads the same documents as today, without the box, and without
+# box and page number, to measure the size of the answer and whether the values change.
+import contextvars  # noqa: E402
+
+from verigence.di.document_ai import gemini_adapter as _adapter_module  # noqa: E402
 from verigence.di.document_ai.adapter import ExtractionField  # noqa: E402
 from verigence.di.document_ai.gemini_adapter import GeminiDocumentAIAdapter  # noqa: E402
 from verigence.di.document_ai.gemini_cost import AI_USAGE_SINK  # noqa: E402
 from verigence.di.document_ai.v2_classifier import classify_document_v2  # noqa: E402
 from verigence.di.settings import get_settings  # noqa: E402
 from verigence.di.storage.adapter import get_storage_adapter  # noqa: E402
+
+PROMPT_VARIANT: contextvars.ContextVar[str] = contextvars.ContextVar("prompt_variant", default="")
+_BOX = ', "box_2d": <[ymin,xmin,ymax,xmax] normalized 0..1000>'
+_PAGE = ', "pageNo": <1-based integer>'
+_built_as_today = _adapter_module._build_prompt
+
+
+def prompt_without(text: str, variant: str) -> str:
+    """The reading prompt with the location box (and, for "no box, no page", the page number)
+    taken out of every field and of the rules about them."""
+    if variant not in ("no box", "no box, no page"):
+        return text
+    text = text.replace(_BOX, "")
+    drop = ("box_2d", "bounding box")
+    if variant == "no box, no page":
+        text = text.replace(_PAGE, "")
+        drop += ("pageNo",)
+    kept = [line for line in text.split("\n") if not any(word in line for word in drop)]
+    kept.append("Do not return a bounding box for any field." if variant == "no box"
+                else "Do not return a page number or a bounding box for any field.")
+    return "\n".join(kept)
+
+
+def _build_prompt_for_test(schema, db_fields):
+    return prompt_without(_built_as_today(schema, db_fields), PROMPT_VARIANT.get())
+
+
+_adapter_module._build_prompt = _build_prompt_for_test
 
 DAYS = int(os.environ.get("SAMPLE_DAYS", "4"))
 N_CLASSIFY = int(os.environ.get("N_CLASSIFY", "200"))
@@ -232,6 +267,7 @@ class Tally:
         self.cost: dict[str, list[float]] = defaultdict(list)
         self.tokens: dict[str, list[int]] = defaultdict(list)
         self.bytes: Counter = Counter()
+        self.answer: dict[str, list[int]] = {}
 
     def priced(self, variant: str, calls: list[dict[str, Any]]) -> None:
         for call in calls:
@@ -239,6 +275,8 @@ class Tally:
                 self.cost[variant].append(float(call["cost_usd"]))
             if call.get("prompt_tokens") is not None:
                 self.tokens[variant].append(int(call["prompt_tokens"]))
+            if call.get("billed_output_tokens") is not None:
+                self.answer.setdefault(variant, []).append(int(call["billed_output_tokens"]))
 
 
 async def classification(rows: list[dict[str, Any]], storage, gate: asyncio.Semaphore) -> None:
@@ -324,6 +362,10 @@ async def reading(rows: list[dict[str, Any]], storage, gate: asyncio.Semaphore) 
                 "B photo 2048px": at_2048 if changed_2048 else None,
                 "C photo 1536px": at_1536 if changed_1536 else None,
             }
+            prompts = {name: "" for name in variants}
+            if os.environ.get("PROMPT_TEST") == "1":
+                variants = {"A as today": original, "B no box": original, "C no box, no page": original}
+                prompts = {"A as today": "", "B no box": "no box", "C no box, no page": "no box, no page"}
             tally.n["documents"] += 1
             tally.n["documents of one page" if pages == 1 else "documents of several pages"] += 1
             for variant, data in variants.items():
@@ -332,16 +374,25 @@ async def reading(rows: list[dict[str, Any]], storage, gate: asyncio.Semaphore) 
                     continue
                 tally.bytes[variant] += len(data)
                 tally.bytes[f"{variant} (same documents as today)"] += len(original)
-                result, calls, error = await one_call(lambda d=data: adapter.extract(
-                    artifact_bytes=d, mime_type="application/pdf", fields=fields,
-                    physical_form_type=str(row["physical_form_type"]),
-                    document_type_key=str(row["document_type_key"])))
+                async def read(d: bytes = data, asked: str = prompts[variant]):
+                    PROMPT_VARIANT.set(asked)  # this call's own context: one_call runs it as a task
+                    return await adapter.extract(
+                        artifact_bytes=d, mime_type="application/pdf", fields=fields,
+                        physical_form_type=str(row["physical_form_type"]),
+                        document_type_key=str(row["document_type_key"]))
+
+                result, calls, error = await one_call(read)
                 tally.priced(variant, calls)
                 if result is None:
                     tally.n[f"{variant}: call failed"] += 1
                     tally.detail[f"{variant}: failures"][str(error)] += 1
                     continue
                 tally.n[f"{variant}: documents answered"] += 1
+                if os.environ.get("PROMPT_TEST") == "1":
+                    tally.n[f"{variant}: fields that came with a box"] += sum(
+                        1 for a in result.results if a.evidence_region is not None)
+                    tally.n[f"{variant}: fields that came with a page number"] += sum(
+                        1 for a in result.results if a.page_no is not None)
                 all_same = True
                 for answer in result.results:
                     ids = by_key.get(str(answer.field_key)) or []
@@ -385,8 +436,10 @@ def report(title: str, tally: Tally) -> None:
     print("-- what the model charged, per answered call")
     for variant in sorted(tally.cost):
         costs, tokens = tally.cost[variant], tally.tokens.get(variant) or [0]
+        answer = tally.answer.get(variant) or [0]
         print(f"   {variant}: calls={len(costs)} mean_usd={statistics.mean(costs):.6f} "
-              f"total_usd={sum(costs):.2f} mean_input_tokens={statistics.mean(tokens):.0f}")
+              f"total_usd={sum(costs):.2f} mean_input_tokens={statistics.mean(tokens):.0f} "
+              f"mean_answer_tokens={statistics.mean(answer):.0f}")
     for name in sorted(tally.detail):
         print(f"-- {name}")
         for key, count in tally.detail[name].most_common(25):

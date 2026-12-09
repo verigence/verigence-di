@@ -30,11 +30,10 @@ jobs:
       DI_WORKER: di-worker-v2
       AUDIT_SERVICE: verigence-audit-core
       SAMPLE_DAYS: '4'
-      # second run, 6 Dec: classification only, at 1024 and 1280 px, on 400 documents
-      N_CLASSIFY: '400'
-      N_READ: '0'
-      CLASSIFY_AS_TODAY: '0'
-      CLASSIFY_EDGES: '1024,1280'
+      # third run, 9 Dec: reading only; the answer with and without the location box
+      N_CLASSIFY: '0'
+      N_READ: '150'
+      PROMPT_TEST: '1'
       PARALLEL: '6'
     steps:
       - uses: actions/checkout@v4
