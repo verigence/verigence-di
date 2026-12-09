@@ -31,7 +31,6 @@ from verigence.di.application.intake import _detect_mime
 from verigence.di.document_ai.gemini_cost import (
     AI_USAGE_SINK,
     GEMINI_TIER,
-    first_attempt_tier,
     summarise_calls,
 )
 from verigence.di.document_ai.v2_classifier import V2ClassificationResult, classify_document_v2
@@ -43,6 +42,7 @@ from verigence.di.repositories.processing_jobs import create_initial_job
 from verigence.di.retry_policy import (
     AI_FAILURE_CODES,
     TECHNICAL_MAX_ATTEMPTS,
+    attempt_tier,
     retry_delay_seconds,
 )
 from verigence.di.runtime_errors import (
@@ -553,6 +553,7 @@ class CaptureV2ClassificationWorker:
                                u.requirement_refs_by_document_type_key,
                                u.classification_mode, u.quality_gate,
                                u.read_skip_document_type_keys, u.gemini_tier,
+                               u.created_at_utc AS received_at_utc,
                                u.declared_mime_type, u.state,
                                d.original_filename, d.correlation_id
                         FROM docintel.document_capture_v2_uploads u
@@ -704,8 +705,10 @@ class CaptureV2ClassificationWorker:
             log.info("capture_v2_classification_trusted", document_type_key=trusted)
         else:
             choices, definitions = classifier_candidates(list(candidates))
-            # Flex (half price) on the upload's first try only (migration 0067).
-            tier_token = GEMINI_TIER.set(first_attempt_tier(row.get("gemini_tier"), attempt_no == 1))
+            # Flex (half price, migration 0067) on the upload's first try, and on the retry after
+            # a refusal while a standard attempt still fits behind it (retry_policy.attempt_tier).
+            tier_token = GEMINI_TIER.set(attempt_tier(
+                row.get("gemini_tier"), attempt_no=attempt_no, received_at=row.get("received_at_utc")))
             try:
                 result = await classify_document_v2(
                     document_bytes=document_bytes,

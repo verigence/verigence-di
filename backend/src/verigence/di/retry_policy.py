@@ -37,6 +37,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from verigence.di.document_ai.gemini_cost import FLEX_TIER, STANDARD_TIER
 from verigence.di.runtime_errors import BUSINESS_FAILURE_CODES, CONFIGURATION_FAILURE_CODES
 
 # Gemini answered with nothing usable, for a reason a later call can change.
@@ -60,6 +61,9 @@ TECHNICAL_MAX_ATTEMPTS = len(TECHNICAL_RETRY_DELAYS_SECONDS) + 1
 # No retry starts later than this after DI first received the page, so the
 # last attempt finishes inside Audit Core's 30-minute ceiling.
 LAST_RETRY_START_SECONDS = 25 * 60
+# A refused Flex call has taken up to this long to be refused (three minutes on the live
+# calls of 26 Nov - 9 Dec 2026; nine in ten within 14 seconds).
+FLEX_REFUSAL_ALLOWANCE_SECONDS = 3 * 60
 
 # What failed, as Audit Core needs to know it (the listing's failureKind).
 AI = "AI"
@@ -147,6 +151,38 @@ def retry_status(row: Mapping[str, Any]) -> dict[str, Any]:
         "retryTonight": False,
         "attemptsMade": attempts,
     }
+
+
+def attempt_tier(
+    upload_tier: str | None,
+    *,
+    attempt_no: int,
+    received_at: datetime | None,
+    now: datetime | None = None,
+) -> str:
+    """The Gemini tier of attempt ``attempt_no`` of the document's one budget.
+
+    Flex is half price and now and then refuses a call it has no room for (9% of first
+    readings, 26 Nov - 9 Dec 2026); a refused call costs nothing. Until 9 Dec 2026 only the
+    first attempt went to Flex and every retry to the standard tier, at full price. A
+    refusal says nothing about the document, though: on the same days nine in ten Flex
+    calls were answered. So the attempt after a first refusal asks Flex again -- but only
+    while a standard attempt would still fit behind it. The last attempt of the budget is
+    always the standard tier, and so is a middle one that, if refused in its turn, would
+    leave no time for another (the next attempt has to start within
+    LAST_RETRY_START_SECONDS of receipt): no document is failed for want of a standard
+    attempt it would have had before.
+    """
+    if upload_tier != FLEX_TIER:
+        return STANDARD_TIER
+    if attempt_no <= 1:
+        return FLEX_TIER
+    if attempt_no >= AI_MAX_ATTEMPTS or received_at is None:
+        return STANDARD_TIER
+    now = now or datetime.now(UTC)
+    next_start = now + timedelta(seconds=FLEX_REFUSAL_ALLOWANCE_SECONDS + AI_RETRY_DELAYS_SECONDS[attempt_no - 1])
+    in_time = next_start <= received_at + timedelta(seconds=LAST_RETRY_START_SECONDS)
+    return FLEX_TIER if in_time else STANDARD_TIER
 
 
 def budget_attempt(reading_attempt_no: int, classification_attempt_no: int | None) -> int:

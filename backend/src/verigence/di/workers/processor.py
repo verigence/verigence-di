@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from verigence.di import night_rest
 from verigence.di.document_ai.adapter import DocumentAIAdapter, get_document_ai_adapter
-from verigence.di.document_ai.gemini_cost import GEMINI_TIER, first_attempt_tier
+from verigence.di.document_ai.gemini_cost import GEMINI_TIER, STANDARD_TIER
 from verigence.di.document_ai.v2_preclassified_adapter import V2PreclassifiedAdapter
 from verigence.di.integrations.audit_core import get_audit_core_link_client
 from verigence.di.repositories.audit_links import (
@@ -51,7 +51,12 @@ from verigence.di.repositories.processing_jobs import (
     retry_job,
     schedule_v2_fast_retry,
 )
-from verigence.di.retry_policy import budget_attempt, failure_kind, retry_delay_seconds
+from verigence.di.retry_policy import (
+    attempt_tier,
+    budget_attempt,
+    failure_kind,
+    retry_delay_seconds,
+)
 from verigence.di.runtime_errors import (
     BUSINESS,
     CONFIGURATION,
@@ -583,10 +588,17 @@ async def _execute_claimed_job_in_context(
             return "superseded"
 
     job_start = time.monotonic()
-    # Flex (half price, migration 0067) for an upload's first reading only; a retry
-    # (EOD_RETRY and the like) goes to the standard tier.
+    # Flex (half price, migration 0067) for an upload's first reading, and for the retry
+    # after a refusal while a standard attempt still fits behind it (retry_policy.attempt_tier);
+    # a person's "Read again" and the like go to the standard tier.
     tier_token = GEMINI_TIER.set(
-        first_attempt_tier(job.get("capture_v2_gemini_tier"), job_type == "INITIAL")
+        attempt_tier(
+            job.get("capture_v2_gemini_tier"),
+            attempt_no=budget_attempt(attempt_no, job.get("capture_v2_classification_attempt")),
+            received_at=job.get("capture_v2_received_at"),
+        )
+        if job_type in _V2_DAYTIME_JOB_TYPES
+        else STANDARD_TIER
     )
     try:
         return await _run_claimed_job(

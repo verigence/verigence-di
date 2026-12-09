@@ -42,10 +42,6 @@ def tier_timeout(standard_seconds: float, flex_seconds: float) -> float:
     return flex_seconds if GEMINI_TIER.get() == FLEX_TIER else standard_seconds
 
 
-def first_attempt_tier(upload_tier: str | None, first_attempt: bool) -> str:
-    """Flex on an upload's first try only: a retry goes to the standard tier."""
-    return FLEX_TIER if upload_tier == FLEX_TIER and first_attempt else STANDARD_TIER
-
 # What a call costs (product owner 2026-11-16: "capture the cost"). US$ per million
 # tokens (input, output) on the Gemini Developer API paid tier, by model and service
 # tier, as Google's price list stood on 2026-11-16; output includes thinking tokens.
