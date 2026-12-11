@@ -61,10 +61,6 @@ TECHNICAL_MAX_ATTEMPTS = len(TECHNICAL_RETRY_DELAYS_SECONDS) + 1
 # No retry starts later than this after DI first received the page, so the
 # last attempt finishes inside Audit Core's 30-minute ceiling.
 LAST_RETRY_START_SECONDS = 25 * 60
-# A refused Flex call has taken up to this long to be refused (three minutes on the live
-# calls of 26 Nov - 9 Dec 2026; nine in ten within 14 seconds).
-FLEX_REFUSAL_ALLOWANCE_SECONDS = 3 * 60
-
 # What failed, as Audit Core needs to know it (the listing's failureKind).
 AI = "AI"
 TECHNICAL = "TECHNICAL"
@@ -162,27 +158,23 @@ def attempt_tier(
 ) -> str:
     """The Gemini tier of attempt ``attempt_no`` of the document's one budget.
 
-    Flex is half price and now and then refuses a call it has no room for (9% of first
-    readings, 26 Nov - 9 Dec 2026); a refused call costs nothing. Until 9 Dec 2026 only the
-    first attempt went to Flex and every retry to the standard tier, at full price. A
-    refusal says nothing about the document, though: on the same days nine in ten Flex
-    calls were answered. So the attempt after a first refusal asks Flex again -- but only
-    while a standard attempt would still fit behind it. The last attempt of the budget is
-    always the standard tier, and so is a middle one that, if refused in its turn, would
-    leave no time for another (the next attempt has to start within
-    LAST_RETRY_START_SECONDS of receipt): no document is failed for want of a standard
-    attempt it would have had before.
+    Flex is half price and now and then refuses a call it has no room for; a refused call
+    costs nothing. Only the first attempt goes to Flex; every retry is the standard tier.
+
+    Measured, not assumed. From the evening of 9 Dec 2026 to the afternoon of 10 Dec the
+    retry after a refusal asked Flex again while a standard attempt still fitted behind it,
+    on the reasoning that a refusal says nothing about the document and nine in ten Flex
+    calls are answered. Refusals come in runs, though: of the 65 retries sent to Flex that
+    day 52 were refused again (first attempts: 68 refused of 453), and each of those
+    documents waited another ten minutes for its standard attempt. 13 half-price readings
+    are not worth 52 documents read ten minutes later, so the retry is standard again.
+    ``received_at`` and ``now`` stay in the signature for the callers; they no longer
+    change the answer.
     """
+    del received_at, now
     if upload_tier != FLEX_TIER:
         return STANDARD_TIER
-    if attempt_no <= 1:
-        return FLEX_TIER
-    if attempt_no >= AI_MAX_ATTEMPTS or received_at is None:
-        return STANDARD_TIER
-    now = now or datetime.now(UTC)
-    next_start = now + timedelta(seconds=FLEX_REFUSAL_ALLOWANCE_SECONDS + AI_RETRY_DELAYS_SECONDS[attempt_no - 1])
-    in_time = next_start <= received_at + timedelta(seconds=LAST_RETRY_START_SECONDS)
-    return FLEX_TIER if in_time else STANDARD_TIER
+    return FLEX_TIER if attempt_no <= 1 else STANDARD_TIER
 
 
 def budget_attempt(reading_attempt_no: int, classification_attempt_no: int | None) -> int:
