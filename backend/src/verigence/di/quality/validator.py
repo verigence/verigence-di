@@ -50,7 +50,10 @@ IMAGE_SCAN_RULES = frozenset({
 # 23 pages of one delivery file (RAKESH KUMAR DASH, 1 Dec) were refused at scores of 12 to 75
 # against 80, the gate pass among them, all passing size and contrast; about 590 pages in five
 # weeks. A page is read; it is sent back to the PC only when reading finds nothing on it.
-ADVISORY_RULES = frozenset({"di.quality.image_blur_score"})
+# Contrast joins it (2026-12-11): pages that failed contrast and were read anyway (uploader
+# confirmed) came back as well as clean pages -- 756 pages, 78% at confidence 80 or more against
+# 82% for clean pages -- while about 540 refused pages were never read at all.
+ADVISORY_RULES = frozenset({"di.quality.image_blur_score", "di.quality.image_contrast"})
 
 
 def _refuses(rule_key: str, image_rules_advisory: bool) -> bool:

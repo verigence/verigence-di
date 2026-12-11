@@ -366,3 +366,39 @@ async def test_size_still_refuses_a_page_when_the_blur_score_does_not() -> None:
         tenant_id="t1", document_id=uuid.uuid4(), data=_small_png(), declared_mime="image/png", filename="p.png",
     )
     assert result.upload_status == UploadStatus.NOT_FIT
+
+
+_CONTRAST_POLICY = [{"rule_key": "di.quality.image_contrast", "enabled": True,
+                     "parameters": {"max_ink_level": 90.0, "min_stroke_contrast": 160.0}}]
+_CONTRAST_CATALOG = [{"rule_key": "di.quality.image_contrast", "implementation_key": "di.quality.image_contrast"}]
+
+
+def _faded_page_png() -> bytes:
+    """A readable photocopy printed in grey ink: it fails the contrast rule."""
+    import io as _io
+
+    from PIL import Image, ImageDraw
+
+    page = Image.new("L", (1600, 1200), 250)
+    draw = ImageDraw.Draw(page)
+    for i in range(12):
+        draw.text((100, 100 + i * 80), "TAX INVOICE  Customer: RAKESH KUMAR DASH  VIN T6J57282", fill=140)
+    buf = _io.BytesIO()
+    page.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_a_faded_but_readable_page_is_read_and_its_contrast_kept() -> None:
+    """Live to 11 Dec 2026: 756 pages that failed contrast were read as well as clean pages,
+    while about 540 others were refused and never read."""
+    pytest.importorskip("cv2")
+    result = await validate_upload(
+        session=_make_session(quality_policy=_CONTRAST_POLICY, catalog_rows=_CONTRAST_CATALOG),
+        tenant_id="t1", document_id=uuid.uuid4(), data=_faded_page_png(), declared_mime="image/png",
+        filename="invoice.png",
+    )
+    [contrast] = result.quality_results
+    assert contrast.outcome == "FAIL"
+    assert result.upload_status == UploadStatus.FIT
+    assert result.upload_issue_code is None
