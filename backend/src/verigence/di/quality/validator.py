@@ -43,6 +43,21 @@ IMAGE_SCAN_RULES = frozenset({
 })
 
 
+# Rules that are recorded but never refuse a page by themselves (2026-12-11). The blur score is
+# the Laplacian variance of the whole full-size photo: it measures how much sharp edge a page
+# has, not whether its writing is sharp, so a clean page with a few printed lines and much
+# white paper -- a gate pass -- scores low however sharp it is. Live, Mahindra Orissa: 13 of the
+# 23 pages of one delivery file (RAKESH KUMAR DASH, 1 Dec) were refused at scores of 12 to 75
+# against 80, the gate pass among them, all passing size and contrast; about 590 pages in five
+# weeks. A page is read; it is sent back to the PC only when reading finds nothing on it.
+ADVISORY_RULES = frozenset({"di.quality.image_blur_score"})
+
+
+def _refuses(rule_key: str, image_rules_advisory: bool) -> bool:
+    """Whether a FAIL of this rule makes the page NOT_FIT."""
+    return rule_key not in ADVISORY_RULES and not (image_rules_advisory and rule_key in IMAGE_SCAN_RULES)
+
+
 @dataclass
 class ValidatorResult:
     upload_status: UploadStatus
@@ -175,7 +190,7 @@ async def validate_upload(
                     )
 
         quality_results.append(result)
-        if result.outcome == "FAIL" and not (image_rules_advisory and rule_key in IMAGE_SCAN_RULES):
+        if result.outcome == "FAIL" and _refuses(rule_key, image_rules_advisory):
             has_fail = True
         # One line per rule and page, so thresholds can be tuned from the
         # logs as well as from document_quality_results (2026-10-20).
@@ -183,7 +198,7 @@ async def validate_upload(
             "quality_rule_result",
             rule_key=rule_key,
             outcome=result.outcome,
-            advisory=image_rules_advisory and rule_key in IMAGE_SCAN_RULES,
+            advisory=not _refuses(rule_key, image_rules_advisory),
             document_id=str(document_id),
             **{f"m_{key}": value for key, value in (result.measurement or {}).items()
                if isinstance(value, (int, float, str))},
@@ -202,7 +217,7 @@ async def validate_upload(
         # Find first failing rule for the issue code
         first_fail = next(
             r for r in quality_results
-            if r.outcome == "FAIL" and not (image_rules_advisory and r.rule_key in IMAGE_SCAN_RULES)
+            if r.outcome == "FAIL" and _refuses(r.rule_key, image_rules_advisory)
         )
         return ValidatorResult(
             upload_status=UploadStatus.NOT_FIT,
