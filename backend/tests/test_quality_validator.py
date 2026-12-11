@@ -318,3 +318,51 @@ async def test_an_empty_file_is_refused_even_when_confirmed() -> None:
         declared_mime="application/pdf", filename="empty.pdf", image_rules_advisory=True,
     )
     assert result.upload_status == UploadStatus.CORRUPT
+
+
+# ── The blur score never refuses a page by itself (2026-12-11) ────────────────
+
+_BLUR_POLICY = [{"rule_key": "di.quality.image_blur_score", "enabled": True, "parameters": {"min_variance": 80.0}}]
+_BLUR_CATALOG = [{"rule_key": "di.quality.image_blur_score", "implementation_key": "di.quality.image_blur_score"}]
+
+
+def _plain_page_png() -> bytes:
+    """A large, sharp page that is mostly white paper with a few printed lines (a gate pass):
+    its Laplacian variance is far below 80."""
+    import io as _io
+
+    from PIL import Image, ImageDraw
+
+    page = Image.new("L", (3200, 2400), 235)
+    draw = ImageDraw.Draw(page)
+    for i in range(3):    # perfectly sharp printed lines; the score is about 50
+        draw.text((300, 300 + i * 120), "GATEPASS  G.P. No: INV27A003700  Date: 09-11-2026", fill=20)
+    buf = _io.BytesIO()
+    page.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_a_sharp_page_with_little_print_is_read_and_its_blur_score_kept() -> None:
+    """Live 1 Dec 2026: a delivery file's gate pass and 12 other readable pages were refused
+    as blurred at scores of 12 to 75 against 80, and the delivery date was never read."""
+    pytest.importorskip("cv2")
+    result = await validate_upload(
+        session=_make_session(quality_policy=_BLUR_POLICY, catalog_rows=_BLUR_CATALOG),
+        tenant_id="t1", document_id=uuid.uuid4(), data=_plain_page_png(), declared_mime="image/png",
+        filename="gate-pass.png",
+    )
+    [blur] = result.quality_results
+    assert blur.outcome == "FAIL" and blur.measurement["laplacian_variance"] < 80
+    assert result.upload_status == UploadStatus.FIT
+    assert result.upload_issue_code is None
+
+
+@pytest.mark.asyncio
+async def test_size_still_refuses_a_page_when_the_blur_score_does_not() -> None:
+    pytest.importorskip("PIL")
+    result = await validate_upload(
+        session=_make_session(quality_policy=_SIZE_POLICY, catalog_rows=_SIZE_CATALOG),
+        tenant_id="t1", document_id=uuid.uuid4(), data=_small_png(), declared_mime="image/png", filename="p.png",
+    )
+    assert result.upload_status == UploadStatus.NOT_FIT
